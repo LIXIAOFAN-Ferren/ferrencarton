@@ -1,0 +1,291 @@
+import io
+import os
+
+from dotenv import load_dotenv
+from flask import Flask, jsonify, request, send_from_directory
+from PIL import Image
+import requests
+
+load_dotenv()
+
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+ACCESS_CODE = os.environ.get("ACCESS_CODE", "").strip()
+OPENAI_IMAGES_EDIT_URL = "https://api.openai.com/v1/images/edits"
+OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+CAPTION_MODEL = "gpt-4o-mini"
+
+CAPTION_PROMPT = (
+    "请看这张卡通插画的画面内容、色彩和氛围，为它配一句15到40字的走心文字，"
+    "可以是温暖的心灵鸡汤、优美的散文式描写，也可以是贴切的比喻句，风格自选但要契合画面。"
+    "只输出这一句话本身，不要加引号、不要任何解释、前缀或标点符号之外的说明文字。"
+)
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PUBLIC_DIR = os.path.join(BASE_DIR, "public")
+
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15MB，留出转码余量，接口上限是25MB
+MAX_EDGE = 1536  # 超过此边长按比例缩小，控制体积和费用
+MAX_EXTRA_CHARS = 200  # 用户自定义补充描述的长度上限
+
+# 质感和保真度是用户明确反馈的痛点，所以基础 prompt 把"圆润可爱、线条干净、
+# 保留人物身份特征"这几件事说得非常具体，而不是泛泛地说"卡通化"。
+BASE_STYLE_PROMPT = (
+    "把这张照片转换成一幅精美的Q版卡通插画：脸型和五官适度圆润可爱，"
+    "线条干净流畅、粗细均匀无毛边，色彩细腻有层次，光影柔和自然，整体画质精致不粗糙。"
+    "必须完整保留人物的发型、发色、肤色、服装款式和颜色、五官特征、表情和整体姿态构图，"
+    "让人一眼能认出是同一个人，只是画风变成了卡通插画，不要大幅改动人物身份特征、"
+    "更不要改变画面的构图和视角。"
+)
+
+STYLE_PROMPTS = {
+    "ins": (
+        BASE_STYLE_PROMPT
+        + "画面呈现INS风（Instagram风）质感：柔和粉彩色调，自然清新的光影，"
+        + "简约文艺的时尚博主氛围。"
+    ),
+    "vintage": (
+        BASE_STYLE_PROMPT
+        + "画面呈现复古怀旧风格：偏暖的做旧胶片色调，轻微褪色质感，怀旧的老照片氛围。"
+    ),
+    "summer": (
+        BASE_STYLE_PROMPT
+        + "画面呈现清凉夏日风格：明亮饱和的色彩，阳光透射的光斑效果，"
+        + "清爽的蓝天白云或海边元素点缀。"
+    ),
+    "guofeng": (
+        BASE_STYLE_PROMPT
+        + "画面呈现中国国风水墨插画风格：柔和的水墨渲染笔触，留白构图，"
+        + "淡雅的传统中式配色，可点缀祥云、花卉等古风元素，同时保持线条干净、人物清晰可辨。"
+    ),
+    "anime": (
+        BASE_STYLE_PROMPT
+        + "画面呈现日系动漫插画风格：眼睛明亮有神，干净的赛璐璐上色，"
+        + "锐利流畅的线稿，少年/少女漫画质感。"
+    ),
+    "pixar3d": (
+        BASE_STYLE_PROMPT
+        + "画面呈现美式3D卡通电影质感：立体渲染的柔和光影，圆润饱满的造型，"
+        + "明亮温暖的色彩，类似动画电影角色的精致质感。"
+    ),
+    "korean_chibi": (
+        BASE_STYLE_PROMPT
+        + "画面呈现韩系Q版萌系风格：头身比例可爱夸张，粉嫩配色，"
+        + "圆润的线条和腮红点缀，治愈系氛围。"
+    ),
+    "watercolor": (
+        BASE_STYLE_PROMPT
+        + "画面呈现水彩手绘风格：柔和的水彩晕染笔触，色彩自然过渡，"
+        + "纸张肌理质感，清新文艺。"
+    ),
+    "cyberpunk": (
+        BASE_STYLE_PROMPT
+        + "画面呈现赛博朋克风格：高对比的霓虹紫蓝粉色调，未来科技感光效，"
+        + "都市夜景氛围点缀。"
+    ),
+    "pixel": (
+        BASE_STYLE_PROMPT
+        + "画面呈现精致像素艺术风格：清晰的像素方块构成，复古游戏质感的配色，"
+        + "同时尽量保持人物五官可辨识。"
+    ),
+    "minimal_line": (
+        BASE_STYLE_PROMPT
+        + "画面呈现极简线条插画风格：简洁的单色或双色线条勾勒，大面积留白，"
+        + "现代简约的杂志插画质感。"
+    ),
+    "storybook": (
+        BASE_STYLE_PROMPT
+        + "画面呈现童话绘本插画风格：柔和梦幻的色彩，温馨细腻的手绘笔触，"
+        + "如同儿童绘本封面般的治愈感。"
+    ),
+    "popart": (
+        BASE_STYLE_PROMPT
+        + "画面呈现波普艺术风格：高饱和撞色色块，粗黑轮廓线，网点纹理，"
+        + "复古广告海报般的强烈视觉冲击力。"
+    ),
+    "clay": (
+        BASE_STYLE_PROMPT
+        + "画面呈现立体粘土定格动画风格：圆润饱满如粘土雕塑般的造型，"
+        + "柔和的哑光材质光泽，可爱治愈的定格动画质感。"
+    ),
+}
+
+STYLE_LABELS = {
+    "ins": "INS风格",
+    "vintage": "复古风格",
+    "summer": "夏日风格",
+    "guofeng": "国风",
+    "anime": "日系动漫风",
+    "pixar3d": "美式3D卡通风",
+    "korean_chibi": "韩系Q萌风",
+    "watercolor": "水彩手绘风",
+    "cyberpunk": "赛博朋克风",
+    "pixel": "像素艺术风",
+    "minimal_line": "极简线条风",
+    "storybook": "童话绘本风",
+    "popart": "波普艺术风",
+    "clay": "立体粘土风",
+}
+
+app = Flask(__name__, static_folder=None)
+
+
+@app.get("/")
+def index():
+    return send_from_directory(PUBLIC_DIR, "index.html")
+
+
+@app.get("/<path:filename>")
+def static_files(filename):
+    return send_from_directory(PUBLIC_DIR, filename)
+
+
+@app.get("/api/styles")
+def list_styles():
+    return jsonify([{"id": k, "label": v} for k, v in STYLE_LABELS.items()])
+
+
+@app.get("/api/access-status")
+def access_status():
+    return jsonify({"required": bool(ACCESS_CODE)})
+
+
+@app.post("/api/check-access")
+def check_access():
+    if not ACCESS_CODE:
+        return jsonify({"ok": True})
+    provided = request.form.get("access_code") or ""
+    ok = provided == ACCESS_CODE
+    return jsonify({"ok": ok}), (200 if ok else 401)
+
+
+def _access_granted():
+    if not ACCESS_CODE:
+        return True
+    provided = request.form.get("access_code") or request.headers.get("X-Access-Code") or ""
+    return provided == ACCESS_CODE
+
+
+def _prepare_image(file_storage):
+    """把上传的图统一转成 PNG，并按需缩小，返回 bytes。"""
+    raw = file_storage.read()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError("图片太大了，请上传 15MB 以内的图片")
+
+    img = Image.open(io.BytesIO(raw))
+    img = img.convert("RGBA")
+
+    w, h = img.size
+    longest = max(w, h)
+    if longest > MAX_EDGE:
+        scale = MAX_EDGE / longest
+        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
+
+    out = io.BytesIO()
+    img.save(out, format="PNG")
+    out.seek(0)
+    return out.read()
+
+
+def _generate_caption(image_b64):
+    """给生成结果配一句应景文字；失败就静默跳过，不影响主流程。"""
+    try:
+        resp = requests.post(
+            OPENAI_CHAT_URL,
+            headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+            json={
+                "model": CAPTION_MODEL,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": CAPTION_PROMPT},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:image/png;base64,{image_b64}"},
+                            },
+                        ],
+                    }
+                ],
+                "max_tokens": 120,
+                "temperature": 0.9,
+            },
+            timeout=30,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        text = data["choices"][0]["message"]["content"].strip()
+        text = text.strip("\"'“”‘’ \n")
+        return text[:120] if text else None
+    except Exception:
+        return None
+
+
+@app.post("/api/cartoonify")
+def cartoonify():
+    if not _access_granted():
+        return jsonify({"error": "访问码不正确，请重新输入"}), 401
+
+    if not OPENAI_API_KEY:
+        return jsonify({"error": "服务器未配置 OPENAI_API_KEY，请先在 .env 中设置"}), 500
+
+    style = request.form.get("style", "ins")
+    if style not in STYLE_PROMPTS:
+        return jsonify({"error": f"未知风格: {style}"}), 400
+
+    if "image" not in request.files:
+        return jsonify({"error": "没有收到图片"}), 400
+
+    file_storage = request.files["image"]
+    if not file_storage.filename:
+        return jsonify({"error": "没有收到图片"}), 400
+
+    try:
+        png_bytes = _prepare_image(file_storage)
+    except Exception as e:
+        return jsonify({"error": f"图片处理失败: {e}"}), 400
+
+    prompt = STYLE_PROMPTS[style]
+
+    extra = (request.form.get("extra") or "").strip()[:MAX_EXTRA_CHARS]
+    if extra:
+        prompt += f" 另外请尽量满足这个补充要求：{extra}"
+
+    try:
+        resp = requests.post(
+            OPENAI_IMAGES_EDIT_URL,
+            headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+            data={
+                "model": "gpt-image-1",
+                "prompt": prompt,
+                "size": "auto",
+                "quality": "high",
+                "input_fidelity": "high",
+            },
+            files={"image": ("input.png", png_bytes, "image/png")},
+            timeout=120,
+        )
+    except requests.RequestException as e:
+        return jsonify({"error": f"调用图像生成服务失败: {e}"}), 502
+
+    if resp.status_code != 200:
+        detail = resp.text[:500]
+        return jsonify({"error": f"图像生成服务出错 ({resp.status_code}): {detail}"}), 502
+
+    data = resp.json()
+    items = data.get("data") or []
+    if not items or "b64_json" not in items[0]:
+        return jsonify({"error": "图像生成服务未返回图片"}), 502
+
+    b64 = items[0]["b64_json"]
+
+    caption = None
+    if request.form.get("with_caption", "1") != "0":
+        caption = _generate_caption(b64)
+
+    return jsonify({"image": f"data:image/png;base64,{b64}", "caption": caption})
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "5050"))
+    app.run(host="127.0.0.1", port=port, debug=True)

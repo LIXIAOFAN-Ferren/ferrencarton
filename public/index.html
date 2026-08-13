@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ferren的卡通馆</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎨</text></svg>" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <div>
+        <div class="brand">🎨 Ferren的卡通馆</div>
+        <div class="brand-sub">生活有点苦，那就让万物可可爱爱一点</div>
+      </div>
+      <button id="themeToggle" class="theme-toggle" title="切换深色/浅色模式">🌙</button>
+    </div>
+  </header>
+
+  <section class="hero-strip">
+    <div class="feature-chip">🖼 14 种风格随心换</div>
+    <div class="feature-chip">✨ 圆润可爱不粗糙</div>
+    <div class="feature-chip">🔒 图片只经过你自己的 OpenAI 账号</div>
+    <div class="feature-chip">🎉 生成即惊喜揭晓</div>
+    <div class="feature-chip">📜 每张图配一句专属文字</div>
+  </section>
+
+  <main class="layout">
+    <section class="panel upload-panel">
+      <h2>1. 上传照片</h2>
+      <label class="dropzone" id="dropzone" for="fileInput">
+        <div id="dropzoneHint">
+          <div class="dropzone-icon">📷</div>
+          <div>点击选择图片，或拖拽到此处</div>
+          <div class="dropzone-sub">支持 JPG / PNG / WEBP，15MB 以内</div>
+        </div>
+        <img id="previewImg" class="preview-img" alt="预览" hidden />
+      </label>
+      <input type="file" id="fileInput" accept="image/*" hidden />
+      <ul class="tips-list">
+        <li>💡 正对镜头、光线均匀的照片，生成效果通常更准确</li>
+        <li>💡 想保留眼镜、饰品等细节，写进下面的"补充要求"里</li>
+      </ul>
+
+      <h2>2. 选择风格 <span class="hint-inline">共 14 种</span></h2>
+      <div class="compare-mode-row">
+        <button id="wheelBtn" class="chip-btn" type="button">🎡 手气不错</button>
+        <button id="compareModeBtn" class="chip-btn" type="button">🧩 多风格拼图对比</button>
+      </div>
+      <div class="hint-inline compare-mode-hint" id="compareModeHint" hidden>
+        对比模式下最多同时选 3 个风格，会分别调用生成，费用按张数累加
+      </div>
+      <div class="styles-grid" id="stylesGrid"></div>
+
+      <h2>3. 补充要求（可选）</h2>
+      <textarea id="extraInput" class="extra-input" maxlength="200"
+        placeholder="比如：保留眼镜、背景换成粉色、突出笑容…"></textarea>
+
+      <button id="generateBtn" class="primary-btn" disabled>生成卡通图</button>
+      <button id="multiGenerateBtn" class="primary-btn" disabled hidden>生成拼图对比 (已选 0/3)</button>
+      <div id="statusMsg" class="status-msg"></div>
+    </section>
+
+    <section class="panel result-panel">
+      <h2>结果预览<span class="hint-inline" id="compareHint" hidden>（拖动中线对比原图）</span></h2>
+      <div class="result-box" id="resultBox">
+        <div class="result-placeholder">生成结果会显示在这里</div>
+      </div>
+
+      <div class="result-tools" id="resultTools" hidden>
+        <div class="tool-row">
+          <span class="tool-label">预览形状</span>
+          <button id="shapeSquareBtn" class="chip-btn small active" data-shape="square" type="button">⬛ 方形</button>
+          <button id="shapeCircleBtn" class="chip-btn small" data-shape="circle" type="button">⚪ 圆形头像</button>
+        </div>
+        <div class="filter-row">
+          <label>亮度<input type="range" id="brightnessRange" min="60" max="140" value="100"></label>
+          <label>饱和度<input type="range" id="saturateRange" min="40" max="180" value="100"></label>
+          <label>复古感<input type="range" id="sepiaRange" min="0" max="100" value="0"></label>
+        </div>
+      </div>
+
+      <button id="downloadBtn" class="primary-btn secondary" hidden type="button">下载图片</button>
+      <button id="shareCardBtn" class="primary-btn" hidden type="button">✨ 生成分享卡片</button>
+    </section>
+  </main>
+
+  <section class="multi-section" id="multiSection" hidden>
+    <h2>拼图对比结果</h2>
+    <div class="multi-grid" id="multiGrid"></div>
+  </section>
+
+  <section class="history-section">
+    <div class="history-head">
+      <h2>历史记录</h2>
+      <button id="clearHistoryBtn" class="text-btn" hidden>清空</button>
+    </div>
+    <div class="history-strip" id="historyStrip">
+      <div class="history-empty" id="historyEmpty">还没有生成记录，生成过的图片会保存在这里（存在本机浏览器里）</div>
+    </div>
+  </section>
+
+  <footer class="site-footer">
+    🎨 Ferren的卡通馆 · 图片处理均通过站长自己的 OpenAI API Key 完成，不做额外存储
+  </footer>
+
+  <div class="gate-overlay" id="gateOverlay" hidden>
+    <div class="gate-card">
+      <div class="gate-title">🔒 需要邀请码</div>
+      <div class="gate-sub">这是 Ferren的卡通馆，输入邀请码才能开始生成～</div>
+      <input type="password" id="gateInput" class="gate-input" placeholder="请输入邀请码" autocomplete="off" />
+      <button id="gateSubmitBtn" class="primary-btn" type="button">进入</button>
+      <div id="gateError" class="gate-error"></div>
+    </div>
+  </div>
+
+  <div class="reveal-overlay" id="revealOverlay" hidden>
+    <canvas class="confetti-canvas" id="confettiCanvas"></canvas>
+    <div class="reveal-card" id="revealCard">
+      <div class="reveal-title">🎉 你的卡通形象出炉啦！</div>
+      <div class="reveal-img-wrap"><img id="revealImg" alt="生成结果" /></div>
+      <div class="reveal-caption" id="revealCaption"></div>
+      <div class="reveal-actions">
+        <button id="revealDownloadBtn" class="primary-btn" type="button">下载图片</button>
+        <button id="revealShareBtn" class="primary-btn secondary" type="button">✨ 生成分享卡片</button>
+        <button id="revealCloseBtn" class="text-btn" type="button">关闭，去对比原图</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>
