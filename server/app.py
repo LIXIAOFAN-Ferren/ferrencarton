@@ -11,9 +11,11 @@ load_dotenv()
 
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-GEMINI_IMAGE_MODEL = os.environ.get("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
+GEMINI_IMAGE_MODEL = os.environ.get("GEMINI_IMAGE_MODEL", "").strip() or "gemini-2.5-flash-image"
 # 默认用哪个引擎生图；没配置对应 Key 时 /api/cartoonify 会直接报错提示去配置
-IMAGE_ENGINE_DEFAULT = os.environ.get("IMAGE_ENGINE", "openai" if OPENAI_API_KEY else "gemini")
+# .env 里写了 "IMAGE_ENGINE=" 这种空值时，os.environ 里它是空字符串而不是"没设置"，
+# 所以这里要额外 strip().or 一下，不能只靠 os.environ.get 的默认值兜底。
+IMAGE_ENGINE_DEFAULT = os.environ.get("IMAGE_ENGINE", "").strip() or ("openai" if OPENAI_API_KEY else "gemini")
 ACCESS_CODE = os.environ.get("ACCESS_CODE", "").strip()
 # Render 等免费/入门档托管平台的网关自带一个不受我们控制的硬超时（通常在 100 秒上下），
 # 比 quality=high 经常要的 1~2 分钟短，超时后平台会先返回一个 HTML 错误页，
@@ -43,6 +45,7 @@ MAX_EXTRA_CHARS = 200  # 用户自定义补充描述的长度上限
 # 质感和保真度是用户明确反馈的痛点，所以基础 prompt 把"圆润可爱、线条干净、
 # 保留人物身份特征"这几件事说得非常具体，而不是泛泛地说"卡通化"。
 # "必须保留每一个人物、人数不能减少"是专门针对多人合照容易被模型漏画/合并人物加的。
+# 这版是给 OpenAI 用的：它本身就敢大刀阔斧地重绘，所以约束多一点也不会画得畏手畏脚。
 BASE_STYLE_PROMPT = (
     "把这张照片转换成一幅精美的Q版卡通插画：脸型和五官适度圆润可爱，"
     "线条干净流畅、粗细均匀无毛边，色彩细腻有层次，光影柔和自然，整体画质精致不粗糙。"
@@ -52,77 +55,85 @@ BASE_STYLE_PROMPT = (
     "人数必须和原图完全一致，不允许省略、合并或替换任何一个人物。"
 )
 
-STYLE_PROMPTS = {
+# Gemini 默认非常保守，宁愿小改也不愿大改，如果沿用上面那版"必须保留XX特征、
+# 让人一眼认出是同一个人"这种强约束，它经常会理解成"只调个滤镜就行"，出来的图
+# 跟原图差不多，完全没有卡通感。所以这版把"必须大胆重绘、不是滤镜"放在最前面
+# 重点强调，身份保留的措辞也放松成"大致保留"，只有人数这一条还是硬性要求。
+GEMINI_BASE_STYLE_PROMPT = (
+    "你是专业插画师，请把这张照片彻底重新绘制成一幅大胆、夸张的卡通/插画作品，"
+    "不是给原图加滤镜、调色或做轻微美化——最终效果必须让人一眼看出这是一幅手绘或"
+    "数字插画作品，而不是一张被处理过的照片。"
+    "具体做法：明显简化并夸张化五官比例（眼睛可以更大更亮、脸型更圆润卡通化），"
+    "线条要清晰干净、有存在感，色彩用色块和分层阴影表现而不是照片式的连续色调过渡，"
+    "整体质感要接近专业卡通插画或动画作品，画风上不要保守，尽情大胆转变。"
+    "同时请大致保留每个人物的发型、服装颜色和整体姿态，让人还能看出对应关系即可，"
+    "不需要做到跟照片一模一样。特别重要：如果原图里有多个人，必须把每一个人都画出来，"
+    "人数必须和原图完全一致，不允许省略、合并或替换任何一个人物。"
+)
+
+STYLE_SUFFIXES = {
     "ins": (
-        BASE_STYLE_PROMPT
-        + "画面呈现INS风（Instagram风）质感：柔和粉彩色调，自然清新的光影，"
-        + "简约文艺的时尚博主氛围。"
+        "画面呈现INS风（Instagram风）质感：柔和粉彩色调，自然清新的光影，"
+        "简约文艺的时尚博主氛围。"
     ),
-    "vintage": (
-        BASE_STYLE_PROMPT
-        + "画面呈现复古怀旧风格：偏暖的做旧胶片色调，轻微褪色质感，怀旧的老照片氛围。"
-    ),
+    "vintage": "画面呈现复古怀旧风格：偏暖的做旧胶片色调，轻微褪色质感，怀旧的老照片氛围。",
     "summer": (
-        BASE_STYLE_PROMPT
-        + "画面呈现清凉夏日风格：明亮饱和的色彩，阳光透射的光斑效果，"
-        + "清爽的蓝天白云或海边元素点缀。"
+        "画面呈现清凉夏日风格：明亮饱和的色彩，阳光透射的光斑效果，"
+        "清爽的蓝天白云或海边元素点缀。"
     ),
     "guofeng": (
-        BASE_STYLE_PROMPT
-        + "画面呈现中国国风水墨插画风格：柔和的水墨渲染笔触，留白构图，"
-        + "淡雅的传统中式配色，可点缀祥云、花卉等古风元素，同时保持线条干净、人物清晰可辨。"
+        "画面呈现中国国风水墨插画风格：柔和的水墨渲染笔触，留白构图，"
+        "淡雅的传统中式配色，可点缀祥云、花卉等古风元素，同时保持线条干净、人物清晰可辨。"
     ),
     "anime": (
-        BASE_STYLE_PROMPT
-        + "画面呈现日系动漫插画风格：眼睛明亮有神，干净的赛璐璐上色，"
-        + "锐利流畅的线稿，少年/少女漫画质感。"
+        "画面呈现日系动漫插画风格：眼睛明亮有神，干净的赛璐璐上色，"
+        "锐利流畅的线稿，少年/少女漫画质感。"
     ),
     "pixar3d": (
-        BASE_STYLE_PROMPT
-        + "画面呈现美式3D卡通电影质感：立体渲染的柔和光影，圆润饱满的造型，"
-        + "明亮温暖的色彩，类似动画电影角色的精致质感。"
+        "画面呈现美式3D卡通电影质感：立体渲染的柔和光影，圆润饱满的造型，"
+        "明亮温暖的色彩，类似动画电影角色的精致质感。"
     ),
     "korean_chibi": (
-        BASE_STYLE_PROMPT
-        + "画面呈现韩系Q版萌系风格：头身比例可爱夸张，粉嫩配色，"
-        + "圆润的线条和腮红点缀，治愈系氛围。"
+        "画面呈现韩系Q版萌系风格：头身比例可爱夸张，粉嫩配色，"
+        "圆润的线条和腮红点缀，治愈系氛围。"
     ),
     "watercolor": (
-        BASE_STYLE_PROMPT
-        + "画面呈现水彩手绘风格：柔和的水彩晕染笔触，色彩自然过渡，"
-        + "纸张肌理质感，清新文艺。"
+        "画面呈现水彩手绘风格：柔和的水彩晕染笔触，色彩自然过渡，"
+        "纸张肌理质感，清新文艺。"
     ),
     "cyberpunk": (
-        BASE_STYLE_PROMPT
-        + "画面呈现赛博朋克风格：高对比的霓虹紫蓝粉色调，未来科技感光效，"
-        + "都市夜景氛围点缀。"
+        "画面呈现赛博朋克风格：高对比的霓虹紫蓝粉色调，未来科技感光效，"
+        "都市夜景氛围点缀。"
     ),
     "pixel": (
-        BASE_STYLE_PROMPT
-        + "画面呈现精致像素艺术风格：清晰的像素方块构成，复古游戏质感的配色，"
-        + "同时尽量保持人物五官可辨识。"
+        "画面呈现精致像素艺术风格：清晰的像素方块构成，复古游戏质感的配色，"
+        "同时尽量保持人物五官可辨识。"
     ),
     "minimal_line": (
-        BASE_STYLE_PROMPT
-        + "画面呈现极简线条插画风格：简洁的单色或双色线条勾勒，大面积留白，"
-        + "现代简约的杂志插画质感。"
+        "画面呈现极简线条插画风格：简洁的单色或双色线条勾勒，大面积留白，"
+        "现代简约的杂志插画质感。"
     ),
     "storybook": (
-        BASE_STYLE_PROMPT
-        + "画面呈现童话绘本插画风格：柔和梦幻的色彩，温馨细腻的手绘笔触，"
-        + "如同儿童绘本封面般的治愈感。"
+        "画面呈现童话绘本插画风格：柔和梦幻的色彩，温馨细腻的手绘笔触，"
+        "如同儿童绘本封面般的治愈感。"
     ),
     "popart": (
-        BASE_STYLE_PROMPT
-        + "画面呈现波普艺术风格：高饱和撞色色块，粗黑轮廓线，网点纹理，"
-        + "复古广告海报般的强烈视觉冲击力。"
+        "画面呈现波普艺术风格：高饱和撞色色块，粗黑轮廓线，网点纹理，"
+        "复古广告海报般的强烈视觉冲击力。"
     ),
     "clay": (
-        BASE_STYLE_PROMPT
-        + "画面呈现立体粘土定格动画风格：圆润饱满如粘土雕塑般的造型，"
-        + "柔和的哑光材质光泽，可爱治愈的定格动画质感。"
+        "画面呈现立体粘土定格动画风格：圆润饱满如粘土雕塑般的造型，"
+        "柔和的哑光材质光泽，可爱治愈的定格动画质感。"
     ),
 }
+
+
+def _build_prompt(style, engine, extra):
+    base = GEMINI_BASE_STYLE_PROMPT if engine == "gemini" else BASE_STYLE_PROMPT
+    prompt = base + STYLE_SUFFIXES[style]
+    if extra:
+        prompt += f" 另外请尽量满足这个补充要求：{extra}"
+    return prompt
 
 STYLE_LABELS = {
     "ins": "INS风格",
@@ -270,13 +281,16 @@ def _generate_with_gemini(png_bytes, prompt):
     try:
         parts = data["candidates"][0]["content"]["parts"]
     except (KeyError, IndexError, TypeError):
-        return None, "Gemini 未返回图片"
+        return None, f"Gemini 未返回图片，原始响应: {str(data)[:500]}"
 
     for part in parts:
         inline = part.get("inlineData") or part.get("inline_data")
         if inline and inline.get("data"):
             return inline["data"], None
-    return None, "Gemini 未返回图片"
+
+    text_parts = [p.get("text") for p in parts if p.get("text")]
+    detail = " / ".join(text_parts) if text_parts else str(parts)[:500]
+    return None, f"Gemini 未返回图片，模型说: {detail}"
 
 
 def _generate_caption(image_b64):
@@ -331,7 +345,7 @@ def cartoonify():
         return jsonify({"error": "服务器未配置 OPENAI_API_KEY，请先在 .env 中设置"}), 500
 
     style = request.form.get("style", "ins")
-    if style not in STYLE_PROMPTS:
+    if style not in STYLE_SUFFIXES:
         return jsonify({"error": f"未知风格: {style}"}), 400
 
     if "image" not in request.files:
@@ -346,11 +360,8 @@ def cartoonify():
     except Exception as e:
         return jsonify({"error": f"图片处理失败: {e}"}), 400
 
-    prompt = STYLE_PROMPTS[style]
-
     extra = (request.form.get("extra") or "").strip()[:MAX_EXTRA_CHARS]
-    if extra:
-        prompt += f" 另外请尽量满足这个补充要求：{extra}"
+    prompt = _build_prompt(style, engine, extra)
 
     if engine == "gemini":
         b64, err = _generate_with_gemini(png_bytes, prompt)
