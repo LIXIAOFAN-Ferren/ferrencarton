@@ -10,6 +10,11 @@ load_dotenv()
 
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 ACCESS_CODE = os.environ.get("ACCESS_CODE", "").strip()
+# Render 等免费/入门档托管平台的网关自带一个不受我们控制的硬超时（通常在 100 秒上下），
+# 比 quality=high 经常要的 1~2 分钟短，超时后平台会先返回一个 HTML 错误页，
+# 前端当 JSON 解析就会报 "Unexpected token '<'"。默认降到 medium 换稳定性，
+# 本地跑或部署在没有这个限制的环境时可以在 .env 里把 IMAGE_QUALITY 调回 high。
+IMAGE_QUALITY = os.environ.get("IMAGE_QUALITY", "medium")
 OPENAI_IMAGES_EDIT_URL = "https://api.openai.com/v1/images/edits"
 OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
 CAPTION_MODEL = "gpt-4o-mini"
@@ -259,7 +264,7 @@ def cartoonify():
                 "model": "gpt-image-1",
                 "prompt": prompt,
                 "size": "auto",
-                "quality": "high",
+                "quality": IMAGE_QUALITY,
                 "input_fidelity": "high",
             },
             files={"image": ("input.png", png_bytes, "image/png")},

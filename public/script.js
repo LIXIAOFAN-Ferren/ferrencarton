@@ -76,6 +76,18 @@ let currentShape = "square";
 
 let accessCode = localStorage.getItem("cartoonify-access-code") || "";
 
+// 免费托管平台的网关经常有我们改不了的硬超时（比如 Render 大约 100 秒），
+// 生成图片一旦超过这个时间，平台会先返回一个 HTML 错误页，直接 res.json() 会因为
+// 收到的是 "<!doctype ..." 而报 "Unexpected token '<'"。这里统一兜底成人话提示。
+async function safeJson(res) {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new Error("服务器响应超时了（免费托管平台对慢请求有硬性超时限制），过一会儿再试一次，或者换个更快的风格试试");
+  }
+}
+
 // ---------- 访问码 ----------
 async function initGate() {
   try {
@@ -104,7 +116,7 @@ async function verifyAccessCode(code) {
   const form = new FormData();
   form.append("access_code", code);
   const res = await fetch("/api/check-access", { method: "POST", body: form });
-  const data = await res.json();
+  const data = await safeJson(res);
   return !!data.ok;
 }
 
@@ -113,7 +125,14 @@ async function submitGate() {
   if (!code) return;
   gateSubmitBtn.disabled = true;
   gateError.textContent = "";
-  const ok = await verifyAccessCode(code);
+  let ok = false;
+  try {
+    ok = await verifyAccessCode(code);
+  } catch (err) {
+    gateSubmitBtn.disabled = false;
+    gateError.textContent = err.message || "校验失败，请重试";
+    return;
+  }
   gateSubmitBtn.disabled = false;
   if (ok) {
     accessCode = code;
@@ -293,7 +312,7 @@ multiGenerateBtn.addEventListener("click", async () => {
       if (extraInput.value.trim()) form.append("extra", extraInput.value.trim());
 
       const res = await fetch("/api/cartoonify", { method: "POST", body: form });
-      const data = await res.json();
+      const data = await safeJson(res);
       if (!res.ok) throw new Error(data.error || "生成失败");
 
       cell.querySelector(".multi-cell-body").innerHTML = `<img src="${data.image}" alt="${styleLabelMap[styleId]}" />`;
@@ -749,7 +768,7 @@ generateBtn.addEventListener("click", async () => {
     if (extraInput.value.trim()) form.append("extra", extraInput.value.trim());
 
     const res = await fetch("/api/cartoonify", { method: "POST", body: form });
-    const data = await res.json();
+    const data = await safeJson(res);
 
     if (res.status === 401) {
       gateOverlay.hidden = false;
