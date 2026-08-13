@@ -61,6 +61,12 @@ const gateInput = document.getElementById("gateInput");
 const gateSubmitBtn = document.getElementById("gateSubmitBtn");
 const gateError = document.getElementById("gateError");
 
+const engineRow = document.getElementById("engineRow");
+const engineOpenaiBtn = document.getElementById("engineOpenaiBtn");
+const engineGeminiBtn = document.getElementById("engineGeminiBtn");
+
+let selectedEngine = "";
+
 let selectedFile = null;
 let selectedStyle = null;
 let selectedStyleLabel = "";
@@ -207,6 +213,35 @@ async function loadStyles() {
   });
 }
 
+// ---------- 生成引擎 ----------
+function updateEngineUI() {
+  engineOpenaiBtn.classList.toggle("active", selectedEngine === "openai");
+  engineGeminiBtn.classList.toggle("active", selectedEngine === "gemini");
+}
+
+async function loadEngines() {
+  try {
+    const res = await fetch("/api/engines");
+    const data = await res.json();
+    selectedEngine = data.default || "openai";
+    if (data.available && data.available.openai && data.available.gemini) {
+      engineRow.hidden = false;
+      updateEngineUI();
+    }
+  } catch (err) {
+    // 拿不到就都不管，交给后端用默认引擎
+  }
+}
+
+engineOpenaiBtn.addEventListener("click", () => {
+  selectedEngine = "openai";
+  updateEngineUI();
+});
+engineGeminiBtn.addEventListener("click", () => {
+  selectedEngine = "gemini";
+  updateEngineUI();
+});
+
 // ---------- 上传 ----------
 function handleFile(file) {
   if (!file || !file.type.startsWith("image/")) {
@@ -308,6 +343,7 @@ multiGenerateBtn.addEventListener("click", async () => {
       form.append("image", selectedFile);
       form.append("style", styleId);
       form.append("with_caption", "0");
+      if (selectedEngine) form.append("engine", selectedEngine);
       if (accessCode) form.append("access_code", accessCode);
       if (extraInput.value.trim()) form.append("extra", extraInput.value.trim());
 
@@ -764,6 +800,7 @@ generateBtn.addEventListener("click", async () => {
     const form = new FormData();
     form.append("image", selectedFile);
     form.append("style", selectedStyle);
+    if (selectedEngine) form.append("engine", selectedEngine);
     if (accessCode) form.append("access_code", accessCode);
     if (extraInput.value.trim()) form.append("extra", extraInput.value.trim());
 
@@ -806,5 +843,6 @@ generateBtn.addEventListener("click", async () => {
 });
 
 loadStyles();
+loadEngines();
 renderHistory();
 initGate();

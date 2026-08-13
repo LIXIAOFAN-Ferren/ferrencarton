@@ -1,3 +1,4 @@
+import base64
 import io
 import os
 
@@ -9,6 +10,10 @@ import requests
 load_dotenv()
 
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_IMAGE_MODEL = os.environ.get("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
+# 默认用哪个引擎生图；没配置对应 Key 时 /api/cartoonify 会直接报错提示去配置
+IMAGE_ENGINE_DEFAULT = os.environ.get("IMAGE_ENGINE", "openai" if OPENAI_API_KEY else "gemini")
 ACCESS_CODE = os.environ.get("ACCESS_CODE", "").strip()
 # Render 等免费/入门档托管平台的网关自带一个不受我们控制的硬超时（通常在 100 秒上下），
 # 比 quality=high 经常要的 1~2 分钟短，超时后平台会先返回一个 HTML 错误页，
@@ -17,6 +22,9 @@ ACCESS_CODE = os.environ.get("ACCESS_CODE", "").strip()
 IMAGE_QUALITY = os.environ.get("IMAGE_QUALITY", "medium")
 OPENAI_IMAGES_EDIT_URL = "https://api.openai.com/v1/images/edits"
 OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
+GEMINI_GENERATE_URL = (
+    f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_IMAGE_MODEL}:generateContent"
+)
 CAPTION_MODEL = "gpt-4o-mini"
 
 CAPTION_PROMPT = (
@@ -34,12 +42,14 @@ MAX_EXTRA_CHARS = 200  # 用户自定义补充描述的长度上限
 
 # 质感和保真度是用户明确反馈的痛点，所以基础 prompt 把"圆润可爱、线条干净、
 # 保留人物身份特征"这几件事说得非常具体，而不是泛泛地说"卡通化"。
+# "必须保留每一个人物、人数不能减少"是专门针对多人合照容易被模型漏画/合并人物加的。
 BASE_STYLE_PROMPT = (
     "把这张照片转换成一幅精美的Q版卡通插画：脸型和五官适度圆润可爱，"
     "线条干净流畅、粗细均匀无毛边，色彩细腻有层次，光影柔和自然，整体画质精致不粗糙。"
     "必须完整保留人物的发型、发色、肤色、服装款式和颜色、五官特征、表情和整体姿态构图，"
     "让人一眼能认出是同一个人，只是画风变成了卡通插画，不要大幅改动人物身份特征、"
-    "更不要改变画面的构图和视角。"
+    "更不要改变画面的构图和视角。特别重要：如果原图里有多个人，必须把每一个人都画出来，"
+    "人数必须和原图完全一致，不允许省略、合并或替换任何一个人物。"
 )
 
 STYLE_PROMPTS = {
@@ -149,6 +159,17 @@ def list_styles():
     return jsonify([{"id": k, "label": v} for k, v in STYLE_LABELS.items()])
 
 
+@app.get("/api/engines")
+def engines():
+    return jsonify({
+        "default": IMAGE_ENGINE_DEFAULT,
+        "available": {
+            "openai": bool(OPENAI_API_KEY),
+            "gemini": bool(GEMINI_API_KEY),
+        },
+    })
+
+
 @app.get("/api/access-status")
 def access_status():
     return jsonify({"required": bool(ACCESS_CODE)})
@@ -191,8 +212,77 @@ def _prepare_image(file_storage):
     return out.read()
 
 
+def _generate_with_openai(png_bytes, prompt):
+    """返回 (b64_png, error_message)，成功时 error_message 为 None。"""
+    try:
+        resp = requests.post(
+            OPENAI_IMAGES_EDIT_URL,
+            headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+            data={
+                "model": "gpt-image-1",
+                "prompt": prompt,
+                "size": "auto",
+                "quality": IMAGE_QUALITY,
+                "input_fidelity": "high",
+            },
+            files={"image": ("input.png", png_bytes, "image/png")},
+            timeout=170,
+        )
+    except requests.RequestException as e:
+        return None, f"调用 OpenAI 图像生成失败: {e}"
+
+    if resp.status_code != 200:
+        return None, f"OpenAI 图像生成出错 ({resp.status_code}): {resp.text[:500]}"
+
+    data = resp.json()
+    items = data.get("data") or []
+    if not items or "b64_json" not in items[0]:
+        return None, "OpenAI 未返回图片"
+    return items[0]["b64_json"], None
+
+
+def _generate_with_gemini(png_bytes, prompt):
+    """返回 (b64_png, error_message)，成功时 error_message 为 None。"""
+    img_b64 = base64.b64encode(png_bytes).decode("ascii")
+    body = {
+        "contents": [{
+            "parts": [
+                {"text": prompt},
+                {"inline_data": {"mime_type": "image/png", "data": img_b64}},
+            ]
+        }],
+        "generationConfig": {"responseModalities": ["IMAGE"]},
+    }
+    try:
+        resp = requests.post(
+            GEMINI_GENERATE_URL,
+            params={"key": GEMINI_API_KEY},
+            json=body,
+            timeout=170,
+        )
+    except requests.RequestException as e:
+        return None, f"调用 Gemini 图像生成失败: {e}"
+
+    if resp.status_code != 200:
+        return None, f"Gemini 图像生成出错 ({resp.status_code}): {resp.text[:500]}"
+
+    data = resp.json()
+    try:
+        parts = data["candidates"][0]["content"]["parts"]
+    except (KeyError, IndexError, TypeError):
+        return None, "Gemini 未返回图片"
+
+    for part in parts:
+        inline = part.get("inlineData") or part.get("inline_data")
+        if inline and inline.get("data"):
+            return inline["data"], None
+    return None, "Gemini 未返回图片"
+
+
 def _generate_caption(image_b64):
     """给生成结果配一句应景文字；失败就静默跳过，不影响主流程。"""
+    if not OPENAI_API_KEY:
+        return None
     try:
         resp = requests.post(
             OPENAI_CHAT_URL,
@@ -231,7 +321,13 @@ def cartoonify():
     if not _access_granted():
         return jsonify({"error": "访问码不正确，请重新输入"}), 401
 
-    if not OPENAI_API_KEY:
+    engine = request.form.get("engine") or IMAGE_ENGINE_DEFAULT
+    if engine not in ("openai", "gemini"):
+        engine = IMAGE_ENGINE_DEFAULT
+
+    if engine == "gemini" and not GEMINI_API_KEY:
+        return jsonify({"error": "服务器未配置 GEMINI_API_KEY，请先在 .env 中设置"}), 500
+    if engine == "openai" and not OPENAI_API_KEY:
         return jsonify({"error": "服务器未配置 OPENAI_API_KEY，请先在 .env 中设置"}), 500
 
     style = request.form.get("style", "ins")
@@ -256,39 +352,19 @@ def cartoonify():
     if extra:
         prompt += f" 另外请尽量满足这个补充要求：{extra}"
 
-    try:
-        resp = requests.post(
-            OPENAI_IMAGES_EDIT_URL,
-            headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
-            data={
-                "model": "gpt-image-1",
-                "prompt": prompt,
-                "size": "auto",
-                "quality": IMAGE_QUALITY,
-                "input_fidelity": "high",
-            },
-            files={"image": ("input.png", png_bytes, "image/png")},
-            timeout=120,
-        )
-    except requests.RequestException as e:
-        return jsonify({"error": f"调用图像生成服务失败: {e}"}), 502
+    if engine == "gemini":
+        b64, err = _generate_with_gemini(png_bytes, prompt)
+    else:
+        b64, err = _generate_with_openai(png_bytes, prompt)
 
-    if resp.status_code != 200:
-        detail = resp.text[:500]
-        return jsonify({"error": f"图像生成服务出错 ({resp.status_code}): {detail}"}), 502
-
-    data = resp.json()
-    items = data.get("data") or []
-    if not items or "b64_json" not in items[0]:
-        return jsonify({"error": "图像生成服务未返回图片"}), 502
-
-    b64 = items[0]["b64_json"]
+    if err:
+        return jsonify({"error": err}), 502
 
     caption = None
     if request.form.get("with_caption", "1") != "0":
         caption = _generate_caption(b64)
 
-    return jsonify({"image": f"data:image/png;base64,{b64}", "caption": caption})
+    return jsonify({"image": f"data:image/png;base64,{b64}", "caption": caption, "engine": engine})
 
 
 if __name__ == "__main__":

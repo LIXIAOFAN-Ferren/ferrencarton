@@ -218,6 +218,16 @@ body::after {
   margin-bottom: 8px;
 }
 
+.engine-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -4px 0 14px;
+}
+
+.engine-row[hidden] { display: none; }
+
 .chip-btn {
   border: 1px solid var(--border);
   background: var(--bg);
